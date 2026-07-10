@@ -1,27 +1,48 @@
 const API_BASE = import.meta.env.VITE_API_BASE || '/api';
+const REQUEST_TIMEOUT = 10_000;
 
 async function request(path, options = {}) {
-  const response = await fetch(`${API_BASE}${path}`, {
-    headers: {
-      'Content-Type': 'application/json',
-      ...options.headers
-    },
-    ...options
-  });
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT);
+  let response;
+
+  try {
+    response = await fetch(`${API_BASE}${path}`, {
+      ...options,
+      headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+      },
+      signal: options.signal || controller.signal
+    });
+  } catch (error) {
+    if (error.name === 'AbortError') throw new Error('请求超时，请稍后重试');
+    throw new Error('网络连接失败，请检查网络后重试');
+  } finally {
+    window.clearTimeout(timeout);
+  }
 
   if (!response.ok) {
     const error = await response.json().catch(() => ({ message: '请求失败' }));
     throw new Error(error.message || '请求失败');
   }
 
-  return response.json();
+  if (response.status === 204) return null;
+  return response.json().catch(() => {
+    throw new Error('服务返回了无效数据');
+  });
 }
 
 export const api = {
-  login: (phone) =>
+  login: (phone, code) =>
     request('/auth/login', {
       method: 'POST',
-      body: JSON.stringify({ phone })
+      body: JSON.stringify({ phone, code })
+    }),
+  register: (phone, code, nickname) =>
+    request('/auth/register', {
+      method: 'POST',
+      body: JSON.stringify({ phone, code, nickname })
     }),
   categories: () => request('/categories'),
   topics: () => request('/topics'),

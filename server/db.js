@@ -11,6 +11,8 @@ fs.mkdirSync(dataDir, { recursive: true });
 
 export const db = new Database(path.join(dataDir, 'dlb.db'));
 db.pragma('journal_mode = WAL');
+db.pragma('foreign_keys = ON');
+db.pragma('busy_timeout = 5000');
 
 function hasColumn(table, column) {
   return db.prepare(`PRAGMA table_info(${table})`).all().some((item) => item.name === column);

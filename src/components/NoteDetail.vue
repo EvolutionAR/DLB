@@ -7,8 +7,17 @@ const props = defineProps({
   note: Object
 });
 
-const emit = defineEmits(['close', 'react', 'comment', 'follow', 'cart']);
+const emit = defineEmits(['close', 'react', 'comment', 'follow', 'cart', 'safety']);
 const comment = ref('');
+
+async function copyNote() {
+  try {
+    await navigator.clipboard.writeText(`${props.note.title}\n\n${props.note.content}`);
+    emit('safety', '文案已复制');
+  } catch {
+    emit('safety', '复制失败，请手动选择文案');
+  }
+}
 
 watch(
   () => props.open,
@@ -77,10 +86,10 @@ function submitComment() {
             </div>
             -->
             <div class="safety-actions">
-              <button><Flag :size="15" />举报</button>
-              <button>不感兴趣</button>
-              <button>屏蔽作者</button>
-              <button>复制文案</button>
+              <button @click="$emit('safety', '举报入口已记录')"><Flag :size="15" />举报</button>
+              <button @click="$emit('safety', '已减少此类内容推荐')">不感兴趣</button>
+              <button @click="$emit('safety', '已屏蔽该作者')">屏蔽作者</button>
+              <button @click="copyNote">复制文案</button>
             </div>
           </div>
 

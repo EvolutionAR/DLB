@@ -1,11 +1,35 @@
 import express from 'express';
 import cors from 'cors';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { categories, db, mapNote, mapProduct } from './db.js';
 
 const app = express();
 const port = Number(process.env.PORT || 4000);
+const isProduction = process.env.NODE_ENV === 'production';
+const allowedOrigins = String(process.env.CORS_ORIGIN || '')
+  .split(',')
+  .map((origin) => origin.trim())
+  .filter(Boolean);
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const distDir = path.resolve(__dirname, '../dist');
 
-app.use(cors());
+app.disable('x-powered-by');
+app.use((_, res, next) => {
+  res.set({
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
+    'Referrer-Policy': 'strict-origin-when-cross-origin',
+    'Permissions-Policy': 'camera=(), microphone=(), geolocation=()'
+  });
+  next();
+});
+app.use(cors({
+  origin(origin, callback) {
+    if (!origin || !isProduction || allowedOrigins.includes(origin)) return callback(null, true);
+    return callback(new Error('当前来源不被允许'));
+  }
+}));
 app.use(express.json({ limit: '2mb' }));
 
 const noteSelect = `
@@ -30,12 +54,37 @@ app.get('/api/health', (_req, res) => {
 
 app.post('/api/auth/login', (req, res) => {
   const phone = String(req.body.phone || '').trim();
+  const code = String(req.body.code || '').trim();
   if (!/^1\d{10}$/.test(phone)) {
     res.status(400).json({ message: '请输入 11 位手机号' });
     return;
   }
+  if (code && code !== '123456') {
+    res.status(400).json({ message: '验证码错误' });
+    return;
+  }
   const user = db.prepare('SELECT * FROM users WHERE id = 1').get();
   res.json({ token: 'demo-token', user, isNewUser: false });
+});
+
+app.post('/api/auth/register', (req, res) => {
+  const phone = String(req.body.phone || '').trim();
+  const code = String(req.body.code || '').trim();
+  const nickname = String(req.body.nickname || '').trim();
+  if (!/^1\d{10}$/.test(phone)) {
+    res.status(400).json({ message: '请输入 11 位手机号' });
+    return;
+  }
+  if (code !== '123456') {
+    res.status(400).json({ message: '验证码错误' });
+    return;
+  }
+  if (nickname.length < 2 || nickname.length > 20) {
+    res.status(400).json({ message: '昵称需为 2-20 个字符' });
+    return;
+  }
+  const user = db.prepare('SELECT * FROM users WHERE id = 1').get();
+  res.status(201).json({ token: 'demo-token', user: { ...user, name: nickname }, isNewUser: true });
 });
 
 app.get('/api/categories', (_req, res) => {
@@ -157,6 +206,14 @@ app.post('/api/notes', (req, res) => {
     res.status(400).json({ message: '标题和正文不能为空' });
     return;
   }
+  if (title.trim().length > 48 || content.trim().length > 5000) {
+    res.status(400).json({ message: '标题或正文超出长度限制' });
+    return;
+  }
+  if (category && !categories.includes(category)) {
+    res.status(400).json({ message: '无效的内容频道' });
+    return;
+  }
 
   const auditStatus = moderationStatus(`${title} ${content}`);
   const result = db
@@ -244,6 +301,10 @@ app.post('/api/notes/:id/comments', (req, res) => {
   }
   if (!body) {
     res.status(400).json({ message: '评论不能为空' });
+    return;
+  }
+  if (body.length > 500) {
+    res.status(400).json({ message: '评论不能超过 500 字' });
     return;
   }
   if (moderationStatus(body) !== '已通过') {
@@ -362,6 +423,37 @@ app.get('/api/me', (_req, res) => {
   });
 });
 
-app.listen(port, () => {
+if (isProduction) {
+  app.use(express.static(distDir, { maxAge: '1y', immutable: true, index: false }));
+  app.get('*splat', (req, res, next) => {
+    if (req.path.startsWith('/api/')) return next();
+    res.sendFile(path.join(distDir, 'index.html'));
+  });
+}
+
+app.use((req, res) => {
+  res.status(404).json({ message: '接口不存在' });
+});
+
+app.use((error, _req, res, _next) => {
+  console.error(error);
+  res.status(error.message === '当前来源不被允许' ? 403 : 500).json({
+    message: error.message === '当前来源不被允许' ? error.message : '服务暂时不可用，请稍后重试'
+  });
+});
+
+const server = app.listen(port, () => {
   console.log(`API server running at http://localhost:${port}`);
 });
+
+function shutdown(signal) {
+  console.log(`${signal} received, closing server`);
+  server.close(() => {
+    db.close();
+    process.exit(0);
+  });
+  setTimeout(() => process.exit(1), 10_000).unref();
+}
+
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT', () => shutdown('SIGINT'));

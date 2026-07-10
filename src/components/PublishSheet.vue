@@ -2,7 +2,7 @@
 import { reactive, watch } from 'vue';
 import { ImagePlus, Save, Send, Video, X } from 'lucide-vue-next';
 
-defineProps({
+const props = defineProps({
   open: Boolean,
   categories: {
     type: Array,
@@ -33,9 +33,15 @@ watch(
   }
 );
 
+watch(
+  () => props.open,
+  (open, wasOpen) => {
+    if (!open && wasOpen) reset();
+  }
+);
+
 function submit() {
   emit('publish', { ...form });
-  reset();
 }
 
 function saveDraft() {

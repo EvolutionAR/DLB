@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from 'vue';
 import {
   Award,
+  ArrowLeft,
   Bell,
   Bookmark,
   Check,
@@ -17,7 +18,7 @@ import {
   Plus,
   RefreshCcw,
   Search,
-  Settings,
+  LogIn,
   ShieldCheck,
   Sparkles,
   Store,
@@ -42,11 +43,18 @@ const selectedNote = ref(null);
 const detailOpen = ref(false);
 const publishOpen = ref(false);
 const loginOpen = ref(false);
+const authMode = ref('login');
 const activeTab = ref('home');
 const search = ref('');
 const loading = ref(true);
+const loadError = ref('');
+const actionPending = ref(false);
 const toast = ref('');
 const phone = ref('13800138000');
+const verificationCode = ref('');
+const nickname = ref('');
+const agreementAccepted = ref(false);
+const codeCountdown = ref(0);
 
 const unreadCount = computed(() => messages.value.filter((item) => item.unread).length);
 const savedNotes = computed(() => notes.value.filter((note) => note.saved));
@@ -62,27 +70,48 @@ function showToast(message) {
 
 async function loadHome() {
   loading.value = true;
+  loadError.value = '';
   try {
     notes.value = await api.notes({ category: activeCategory.value, search: search.value });
+  } catch (error) {
+    loadError.value = error.message;
   } finally {
     loading.value = false;
   }
 }
 
 async function loadAll() {
-  const [categoryData, topicData, rankData, messageData] = await Promise.all([
-    api.categories(),
-    api.topics(),
-    api.rankings(),
-    // api.products(),
-    api.messages()
-  ]);
-  categories.value = categoryData;
-  topics.value = topicData;
-  rankings.value = rankData;
-  products.value = [];
-  messages.value = messageData;
-  await Promise.all([loadHome(), loadMe(), loadFollowing()]);
+  try {
+    const [categoryData, topicData, rankData, messageData] = await Promise.all([
+      api.categories(),
+      api.topics(),
+      api.rankings(),
+      // api.products(),
+      api.messages()
+    ]);
+    categories.value = categoryData;
+    topics.value = topicData;
+    rankings.value = rankData;
+    products.value = [];
+    messages.value = messageData;
+    await Promise.all([loadHome(), loadMe(), loadFollowing()]);
+  } catch (error) {
+    loadError.value = error.message;
+    loading.value = false;
+  }
+}
+
+async function runAction(action) {
+  if (actionPending.value) return null;
+  actionPending.value = true;
+  try {
+    return await action();
+  } catch (error) {
+    showToast(error.message || '操作失败，请稍后重试');
+    return null;
+  } finally {
+    actionPending.value = false;
+  }
 }
 
 async function loadMe() {
@@ -94,9 +123,11 @@ async function loadFollowing() {
 }
 
 async function openDetail(note) {
-  selectedNote.value = await api.note(note.id);
-  detailOpen.value = true;
-  await loadMe();
+  await runAction(async () => {
+    selectedNote.value = await api.note(note.id);
+    detailOpen.value = true;
+    await loadMe();
+  });
 }
 
 function syncNote(updated) {
@@ -113,43 +144,50 @@ function syncNote(updated) {
 }
 
 async function react(note, type) {
-  const updated = await api.react(note.id, type);
-  syncNote(updated);
-  if (type === 'share') showToast('已生成分享记录');
+  await runAction(async () => {
+    const updated = await api.react(note.id, type);
+    syncNote(updated);
+    if (type === 'share') showToast('已生成分享记录');
+  });
 }
 
 async function followAuthor(author) {
-  const result = await api.follow(author.id);
-  showToast(result.followed ? '已关注作者' : '已取消关注');
-  await Promise.all([loadHome(), loadFollowing()]);
-  if (selectedNote.value?.author?.id === author.id) {
-    selectedNote.value.author.followed = result.followed;
-  }
+  await runAction(async () => {
+    const result = await api.follow(author.id);
+    showToast(result.followed ? '已关注作者' : '已取消关注');
+    await Promise.all([loadHome(), loadFollowing()]);
+    if (selectedNote.value?.author?.id === author.id) selectedNote.value.author.followed = result.followed;
+  });
 }
 
 async function handleComment(body) {
   if (!selectedNote.value) return;
-  const comment = await api.comment(selectedNote.value.id, body);
-  selectedNote.value.comments = [comment, ...(selectedNote.value.comments || [])];
-  selectedNote.value.commentsCount += 1;
-  const updated = { ...selectedNote.value };
-  syncNote(updated);
+  await runAction(async () => {
+    const comment = await api.comment(selectedNote.value.id, body);
+    selectedNote.value.comments = [comment, ...(selectedNote.value.comments || [])];
+    selectedNote.value.commentsCount += 1;
+    syncNote({ ...selectedNote.value });
+  });
 }
 
 async function publish(payload) {
-  const note = await api.createNote(payload);
-  notes.value = [note, ...notes.value];
-  await Promise.all([loadMe(), loadMessages()]);
-  publishOpen.value = false;
-  activeTab.value = 'home';
-  activeCategory.value = '推荐';
-  showToast(note.auditStatus === '已通过' ? '发布成功，已进入推荐池' : '已保存，等待人工复审');
+  await runAction(async () => {
+    const note = await api.createNote(payload);
+    notes.value = [note, ...notes.value];
+    await Promise.all([loadMe(), loadMessages()]);
+    publishOpen.value = false;
+    activeTab.value = 'home';
+    activeCategory.value = '推荐';
+    showToast(note.auditStatus === '已通过' ? '发布成功，已进入推荐池' : '已保存，等待人工复审');
+  });
 }
 
 async function saveDraft(payload) {
-  await api.saveDraft(payload);
-  await loadMe();
-  showToast('草稿已保存');
+  await runAction(async () => {
+    await api.saveDraft(payload);
+    await loadMe();
+    showToast('草稿已保存');
+  });
 }
 
 // async function addCart(product) {
@@ -163,21 +201,57 @@ async function loadMessages() {
 }
 
 async function markRead() {
-  await api.readMessages();
-  await loadMessages();
-  showToast('消息已全部标记已读');
+  await runAction(async () => {
+    await api.readMessages();
+    await loadMessages();
+    showToast('消息已全部标记已读');
+  });
 }
 
 async function clearMessages() {
-  await api.clearMessages();
-  await loadMessages();
-  showToast('已清空普通消息');
+  await runAction(async () => {
+    await api.clearMessages();
+    await loadMessages();
+    showToast('已清空普通消息');
+  });
 }
 
-async function login() {
-  await api.login(phone.value);
-  loginOpen.value = false;
-  showToast('登录成功');
+function openAuth(mode = 'login') {
+  authMode.value = mode;
+  loginOpen.value = true;
+}
+
+function switchAuthMode(mode) {
+  authMode.value = mode;
+  verificationCode.value = '';
+}
+
+function sendCode() {
+  if (!/^1\d{10}$/.test(phone.value)) {
+    showToast('请先输入正确的手机号');
+    return;
+  }
+  codeCountdown.value = 60;
+  const timer = window.setInterval(() => {
+    codeCountdown.value -= 1;
+    if (codeCountdown.value <= 0) window.clearInterval(timer);
+  }, 1000);
+  showToast('验证码已发送，开发环境验证码为 123456');
+}
+
+async function submitAuth() {
+  if (!agreementAccepted.value) {
+    showToast('请先阅读并同意服务协议与隐私政策');
+    return;
+  }
+  await runAction(async () => {
+    const result = authMode.value === 'register'
+      ? await api.register(phone.value, verificationCode.value, nickname.value)
+      : await api.login(phone.value, verificationCode.value);
+    loginOpen.value = false;
+    if (result?.user && me.value) me.value.name = result.user.name;
+    showToast(authMode.value === 'register' ? '注册成功，欢迎加入大绿本' : '登录成功');
+  });
 }
 
 function switchTab(tab) {
@@ -212,8 +286,8 @@ onMounted(loadAll);
           <Bell :size="20" />
           <em v-if="unreadCount">{{ unreadCount }}</em>
         </button>
-        <button class="icon-button" aria-label="设置" @click="loginOpen = true">
-          <Settings :size="20" />
+        <button class="icon-button" aria-label="登录或注册" @click="openAuth()">
+          <LogIn :size="20" />
         </button>
       </div>
     </header>
@@ -290,6 +364,17 @@ onMounted(loadAll);
 
         <div v-if="loading" class="loading-grid">
           <span v-for="item in 6" :key="item"></span>
+        </div>
+        <div v-else-if="loadError" class="empty-state" role="alert">
+          <strong>内容加载失败</strong>
+          <span>{{ loadError }}</span>
+          <button class="text-button" @click="loadHome">重新加载</button>
+        </div>
+        <div v-else-if="!notes.length" class="empty-state">
+          <Search :size="28" />
+          <strong>没有找到相关笔记</strong>
+          <span>换个关键词或频道试试</span>
+          <button class="text-button" @click="search = ''; activeCategory = '推荐'; loadHome()">查看推荐</button>
         </div>
         <section v-else class="note-grid" aria-label="笔记信息流">
           <NoteCard v-for="note in notes" :key="note.id" :note="note" @open="openDetail" @react="react" />
@@ -398,7 +483,7 @@ onMounted(loadAll);
             <p>@{{ me.handle }} · {{ me.gender || '未设置' }}</p>
             <span>{{ me.bio }}</span>
           </div>
-          <button class="text-button" @click="loginOpen = true">编辑</button>
+          <button class="text-button" @click="openAuth()">登录 / 注册</button>
         </div>
         <div v-if="me" class="stats-row">
           <div><strong>{{ me.stats.notes }}</strong><span>笔记</span></div>
@@ -486,6 +571,7 @@ onMounted(loadAll);
       @react="react"
       @comment="handleComment"
       @follow="followAuthor"
+      @safety="showToast"
     />
     <PublishSheet
       :open="publishOpen"
@@ -497,26 +583,67 @@ onMounted(loadAll);
     />
 
     <teleport to="body">
-      <transition name="sheet">
-        <div v-if="loginOpen" class="detail-overlay">
-          <button class="overlay-backdrop" aria-label="关闭登录" @click="loginOpen = false"></button>
-          <section class="login-sheet">
-            <header>
+      <transition name="auth">
+        <main v-if="loginOpen" class="auth-page">
+          <header class="auth-topbar">
+            <button class="icon-button" aria-label="返回浏览" @click="loginOpen = false">
+              <ArrowLeft :size="21" />
+            </button>
+            <span>账号中心</span>
+            <i></i>
+          </header>
+
+          <section class="auth-panel">
+            <div class="auth-brand">
+              <span class="brand-mark">绿</span>
               <div>
-                <strong>手机号快捷登录</strong>
-                <span>游客可浏览，互动和发布需要登录。</span>
+                <strong>大绿本</strong>
+                <small>记录美好生活，解锁生活灵感</small>
               </div>
-            </header>
-            <label>
-              <span>手机号</span>
-              <input v-model="phone" maxlength="11" inputmode="numeric" />
-            </label>
-            <div class="interest-tags">
-              <span v-for="tag in me?.interests || ['美妆', '穿搭', '美食']" :key="tag">{{ tag }}</span>
             </div>
-            <button class="primary-wide" @click="login">一键登录 / 自动注册</button>
+
+            <div class="auth-heading">
+              <h1>{{ authMode === 'login' ? '欢迎回来' : '创建你的账号' }}</h1>
+              <p>{{ authMode === 'login' ? '登录后同步收藏、关注和创作记录' : '注册后即可发布笔记并参与社区互动' }}</p>
+            </div>
+
+            <div class="auth-tabs" role="tablist" aria-label="账号操作">
+              <button role="tab" :aria-selected="authMode === 'login'" :class="{ active: authMode === 'login' }" @click="switchAuthMode('login')">登录</button>
+              <button role="tab" :aria-selected="authMode === 'register'" :class="{ active: authMode === 'register' }" @click="switchAuthMode('register')">注册</button>
+            </div>
+
+            <form class="auth-form" @submit.prevent="submitAuth">
+              <label v-if="authMode === 'register'">
+                <span>昵称</span>
+                <input v-model.trim="nickname" required minlength="2" maxlength="20" autocomplete="nickname" placeholder="2-20 个字符" />
+              </label>
+              <label>
+                <span>手机号</span>
+                <input v-model.trim="phone" required maxlength="11" inputmode="numeric" autocomplete="tel" placeholder="请输入手机号" />
+              </label>
+              <label>
+                <span>验证码</span>
+                <div class="code-field">
+                  <input v-model.trim="verificationCode" required maxlength="6" inputmode="numeric" autocomplete="one-time-code" placeholder="6 位验证码" />
+                  <button type="button" :disabled="codeCountdown > 0" @click="sendCode">
+                    {{ codeCountdown > 0 ? `${codeCountdown}s` : '获取验证码' }}
+                  </button>
+                </div>
+              </label>
+
+              <label class="agreement-row">
+                <input v-model="agreementAccepted" type="checkbox" />
+                <span>我已阅读并同意《服务协议》和《隐私政策》</span>
+              </label>
+
+              <button class="primary-wide auth-submit" type="submit" :disabled="actionPending">
+                {{ actionPending ? '处理中...' : authMode === 'login' ? '登录' : '注册并登录' }}
+              </button>
+            </form>
+
+            <button class="guest-entry" @click="loginOpen = false">暂不登录，继续浏览</button>
           </section>
-        </div>
+        </main>
       </transition>
     </teleport>
 
